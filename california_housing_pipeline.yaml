@@ -1,0 +1,670 @@
+# PIPELINE DEFINITION
+# Name: cal-house-pipe
+components:
+  comp-kserve-serving:
+    executorLabel: exec-kserve-serving
+    inputDefinitions:
+      parameters:
+        namespace_cur:
+          parameterType: STRING
+        params:
+          parameterType: STRUCT
+        prev_step:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        output_path:
+          parameterType: STRING
+  comp-model-build:
+    executorLabel: exec-model-build
+    inputDefinitions:
+      parameters:
+        params:
+          parameterType: STRUCT
+        prev_step:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-pre-processing:
+    executorLabel: exec-pre-processing
+    inputDefinitions:
+      parameters:
+        params:
+          parameterType: STRUCT
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-training:
+    executorLabel: exec-training
+    inputDefinitions:
+      parameters:
+        params:
+          parameterType: STRUCT
+        prev_step:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+  comp-validation:
+    executorLabel: exec-validation
+    inputDefinitions:
+      parameters:
+        params:
+          parameterType: STRUCT
+        prev_step:
+          parameterType: STRING
+    outputDefinitions:
+      parameters:
+        Output:
+          parameterType: STRING
+deploymentSpec:
+  executors:
+    exec-kserve-serving:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - kserve_serving
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'kubernetes'\
+          \ && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef kserve_serving(params: dict, prev_step: str, namespace_cur: str,\
+          \ output_path: OutputPath(str)):\n    from kubernetes import client, config\n\
+          \    import datetime\n\n    model_name   = params[\"kserve_model_name\"\
+          ]\n    # Ensure this matches your MANUAL PVC name exactly\n    model_volume\
+          \ = \"model-exp-manual-pvc\" \n\n    # If your trainer saves to /mnt/export/1,\
+          \ the root of the PVC is /mnt/export\n    # KServe needs to point to the\
+          \ folder containing the '1' folder.\n    storage_path = \"export\" \n\n\
+          \    inference_service_spec = {\n        \"apiVersion\": \"serving.kserve.io/v1beta1\"\
+          ,\n        \"kind\": \"InferenceService\",\n        \"metadata\": {\n  \
+          \          \"name\": model_name,\n            \"annotations\": {\n     \
+          \           \"sidecar.istio.io/inject\": \"false\",\n                \"\
+          last-updated\": datetime.datetime.now().isoformat() # Forces a re-deploy\n\
+          \            }\n        },\n        \"spec\": {\n            \"predictor\"\
+          : {\n                \"tensorflow\": {\n                    \"storageUri\"\
+          : f\"pvc://{model_volume}/\",\n                    \"resources\": {\n  \
+          \                      \"limits\":   {\"cpu\": \"2\", \"memory\": \"2Gi\"\
+          },\n                        \"requests\": {\"cpu\": \"100m\", \"memory\"\
+          : \"256Mi\"}\n                    }\n                }\n            }\n\
+          \        }\n    }\n\n    config.load_incluster_config()\n    api = client.CustomObjectsApi()\n\
+          \n    try:\n        api.create_namespaced_custom_object(\n            group\
+          \    = \"serving.kserve.io\",\n            version  = \"v1beta1\",\n   \
+          \         namespace= namespace_cur,\n            plural   = \"inferenceservices\"\
+          ,\n            body     = inference_service_spec,\n        )\n        print(f\"\
+          [kserve_serving] InferenceService '{model_name}' created.\")\n    except\
+          \ Exception as create_err:\n        print(f\"[kserve_serving] Create failed\
+          \ ({create_err}), attempting patch...\")\n        api.patch_namespaced_custom_object(\n\
+          \            group    = \"serving.kserve.io\",\n            version  = \"\
+          v1beta1\",\n            namespace= namespace_cur,\n            plural  \
+          \ = \"inferenceservices\",\n            name     = model_name,\n       \
+          \     body     = inference_service_spec,\n        )\n        print(f\"[kserve_serving]\
+          \ InferenceService '{model_name}' patched.\")\n\n    # \u2705 write instead\
+          \ of return\n    with open(output_path, \"w\") as f:\n        f.write(\"\
+          Step kserve_serving is done\")\n\n"
+        image: marketplace.us1.greenlake-hpe.com/pcai-dev/hpe-kubeflow/notebooks/jupyter-tensorflow-full:aie-1.10.0-fdfeb8a0
+    exec-model-build:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - model_build
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'tensorflow==2.15.1'\
+          \ 'mlflow' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef model_build(params: dict, prev_step: str) -> str:\n    import\
+          \ os\n    import mlflow\n    import tensorflow as tf\n    from tensorflow\
+          \ import keras\n\n    model_dir = params[\"user_shared_dir\"] + params[\"\
+          model_subdir\"]\n    os.makedirs(model_dir, exist_ok=True)\n\n    num_features\
+          \  = 11                           # matches feature_cols in pre_processing\n\
+          \    hidden_units  = params[\"hidden_units\"]       # [128, 64, 32]\n\n\
+          \    # \u2500\u2500 Build regression MLP \u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\n    model = keras.Sequential(name=\"california_housing_mlp\")\n\
+          \    model.add(keras.layers.Input(shape=(num_features,)))\n\n    for units\
+          \ in hidden_units:\n        model.add(keras.layers.Dense(units, activation=\"\
+          relu\"))\n        model.add(keras.layers.BatchNormalization())\n       \
+          \ model.add(keras.layers.Dropout(0.2))\n\n    model.add(keras.layers.Dense(1))\
+          \             # regression output \u2014 no activation\n\n    model.summary()\n\
+          \    model.save(model_dir)\n    print(f\"[model_build] Model saved to {model_dir}\"\
+          )\n\n\n    # kfp_token_path = \"/var/run/secrets/kubeflow/pipelines/token\"\
+          \n    # try:\n    #     with open(kfp_token_path) as f:\n    #         os.environ[\"\
+          MLFLOW_TRACKING_TOKEN\"] = f.read().strip()\n    #     print(\"[mlflow-auth]\
+          \ KFP pipelines token loaded successfully.\")\n    # except FileNotFoundError:\n\
+          \    #     print(f\"[mlflow-auth] WARNING: Token not found at {kfp_token_path}\"\
+          )\n\n    # os.environ[\"MLFLOW_TRACKING_URI\"] = params[\"mlflow_tracking_uri\"\
+          ]\n    # os.environ[\"MLFLOW_TRACKING_TOKEN\"] = params[\"mlflow_tracking_token\"\
+          ]\n\n    # \u2500\u2500 Log architecture to MLflow \u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    # mlflow.set_tracking_uri(params[\"\
+          mlflow_tracking_uri\"])\n    # mlflow.set_experiment(params[\"mlflow_experiment_name\"\
+          ])\n    # with mlflow.start_run(run_name=\"model_build\", nested=True):\n\
+          \    #     mlflow.log_params({\n    #         \"hidden_units\":     str(hidden_units),\n\
+          \    #         \"num_features\":     num_features,\n    #         \"dropout\"\
+          :          0.2,\n    #         \"batch_norm\":       True,\n    #      \
+          \   \"output_activation\":\"linear (regression)\",\n    #     })\n\n   \
+          \ return \"Step model_build is done\"\n\n"
+        image: marketplace.us1.greenlake-hpe.com/pcai-dev/hpe-kubeflow/notebooks/jupyter-tensorflow-full:aie-1.10.0-fdfeb8a0
+    exec-pre-processing:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - pre_processing
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'psycopg2-binary'\
+          \ 'pandas' 'scikit-learn' 'numpy' 'mlflow' 'sqlalchemy' && \"$0\" \"$@\"\
+          \n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef pre_processing(params: dict) -> str:\n    import os\n    import\
+          \ numpy as np\n    import pandas as pd\n    import mlflow\n    from sqlalchemy\
+          \ import create_engine\n    from sklearn.model_selection import train_test_split\n\
+          \    from sklearn.preprocessing import StandardScaler\n\n    output_dir\
+          \ = params[\"user_shared_dir\"] + params[\"training_data_subdir\"]\n   \
+          \ os.makedirs(output_dir, exist_ok=True)\n\n    # SQLAlchemy engine instead\
+          \ of raw psycopg2 \u2500\u2500\n    engine = create_engine(\n        f\"\
+          postgresql+psycopg2://{params['pg_user']}:{params['pg_password']}\"\n  \
+          \      f\"@{params['pg_host']}:{params['pg_port']}/{params['pg_database']}\"\
+          \n    )\n    query = f\"SELECT * FROM {params['pg_table']};\"\n    df  \
+          \  = pd.read_sql(query, engine)\n    print(f\"[pre_processing] Loaded {len(df)}\
+          \ rows from PostgreSQL.\")\n\n    # \u2500\u2500 Feature columns \u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    feature_cols\
+          \ = [\n        'longitude', 'latitude', 'median_housing_age', 'total_rooms',\n\
+          \        'total_bedrooms', 'population', 'households', 'median_income',\n\
+          \        'room_per_house', 'bedrooms_ratio', 'people_per_house'\n    ]\n\
+          \    target_col = 'price'\n\n    X = df[feature_cols].values\n    y = df[target_col].values\n\
+          \n    X_train, X_test, y_train, y_test = train_test_split(\n        X, y,\
+          \ test_size=0.2, random_state=42\n    )\n\n    scaler  = StandardScaler()\n\
+          \    X_train = scaler.fit_transform(X_train)\n    X_test  = scaler.transform(X_test)\n\
+          \n    np.save(output_dir + \"X_train.npy\",      X_train)\n    np.save(output_dir\
+          \ + \"X_test.npy\",       X_test)\n    np.save(output_dir + \"y_train.npy\"\
+          ,      y_train)\n    np.save(output_dir + \"y_test.npy\",       y_test)\n\
+          \    np.save(output_dir + \"scaler_mean.npy\",  scaler.mean_)\n    np.save(output_dir\
+          \ + \"scaler_scale.npy\", scaler.scale_)\n\n    print(f\"[pre_processing]\
+          \ X_train: {X_train.shape}, X_test: {X_test.shape}\")\n\n    # kfp_token_path\
+          \ = \"/var/run/secrets/kubeflow/pipelines/token\"\n    # try:\n    #   \
+          \  with open(kfp_token_path) as f:\n    #         os.environ[\"MLFLOW_TRACKING_TOKEN\"\
+          ] = f.read().strip()\n    #     print(\"[mlflow-auth] KFP pipelines token\
+          \ loaded successfully.\")\n    # except FileNotFoundError:\n    #     print(f\"\
+          [mlflow-auth] WARNING: Token not found at {kfp_token_path}\")\n\n    # os.environ[\"\
+          MLFLOW_TRACKING_URI\"] = params[\"mlflow_tracking_uri\"]\n    # os.environ[\"\
+          MLFLOW_TRACKING_TOKEN\"] = params[\"mlflow_tracking_token\"]\n\n    # mlflow.set_tracking_uri(params[\"\
+          mlflow_tracking_uri\"])\n    # mlflow.set_experiment(params[\"mlflow_experiment_name\"\
+          ])\n\n    # with mlflow.start_run(run_name=\"pre_processing\", nested=True):\n\
+          \    #     mlflow.log_params({\n    #         \"total_rows\":   len(df),\n\
+          \    #         \"train_rows\":   len(X_train),\n    #         \"test_rows\"\
+          :    len(X_test),\n    #         \"num_features\": len(feature_cols),\n\
+          \    #         \"pg_table\":     params[\"pg_table\"],\n    #     })\n \
+          \   #     mlflow.log_metrics({\n    #         \"target_mean\": float(y_train.mean()),\n\
+          \    #         \"target_std\":  float(y_train.std()),\n    #         \"\
+          target_min\":  float(y_train.min()),\n    #         \"target_max\":  float(y_train.max()),\n\
+          \    #     })\n\n    return \"Step pre_processing is done\"\n\n"
+        image: marketplace.us1.greenlake-hpe.com/pcai-dev/hpe-kubeflow/notebooks/jupyter-tensorflow-full:aie-1.10.0-fdfeb8a0
+        resources:
+          cpuLimit: 4.0
+          cpuRequest: 2.0
+          memoryLimit: 4.294967296
+          memoryRequest: 2.147483648
+    exec-training:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - training
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'tensorflow==2.15.1'\
+          \ 'numpy' 'mlflow' 'scikit-learn' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef training(params: dict, prev_step: str) -> str:\n    import os\n\
+          \    import numpy as np\n    import mlflow\n    import mlflow.tensorflow\n\
+          \    import tensorflow as tf\n    from tensorflow import keras\n    from\
+          \ sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score\n\
+          \n    data_dir        = params[\"user_shared_dir\"] + params[\"training_data_subdir\"\
+          ]\n    model_dir       = params[\"user_shared_dir\"] + params[\"model_subdir\"\
+          ]\n    model_trained   = params[\"user_shared_dir\"] + params[\"model_trained_subdir\"\
+          ] + \"/1/\"\n    export_dir      = params[\"export_model_dir\"] + \"/1/\"\
+          \n\n    os.makedirs(model_trained, exist_ok=True)\n    os.makedirs(export_dir,\
+          \    exist_ok=True)\n\n    # \u2500\u2500 Load data \u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\n    X_train = np.load(data_dir + \"X_train.npy\")\n    X_test\
+          \  = np.load(data_dir + \"X_test.npy\")\n    y_train = np.load(data_dir\
+          \ + \"y_train.npy\")\n    y_test  = np.load(data_dir + \"y_test.npy\")\n\
+          \n    # \u2500\u2500 Load model architecture \u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n   \
+          \ model = keras.models.load_model(model_dir)\n\n    # \u2500\u2500 Compile\
+          \ \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    model.compile(\n \
+          \       optimizer = keras.optimizers.Adam(learning_rate=params[\"lr\"]),\n\
+          \        loss      = \"mse\",\n        metrics   = [\"mae\"]\n    )\n\n\
+          \    # # \u2500\u2500 MLflow auth \u2014 KFP pipelines token \u2500\u2500\
+          \u2500\u2500\u2500\n    # kfp_token_path = \"/var/run/secrets/kubeflow/pipelines/token\"\
+          \n    # try:\n    #     with open(kfp_token_path) as f:\n    #         os.environ[\"\
+          MLFLOW_TRACKING_TOKEN\"] = f.read().strip()\n    #     print(\"[mlflow-auth]\
+          \ KFP pipelines token loaded successfully.\")\n    # except FileNotFoundError:\n\
+          \    #     print(f\"[mlflow-auth] WARNING: Token not found at {kfp_token_path}\"\
+          )\n\n    # \u2500\u2500 MLflow run \u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    # os.environ[\"\
+          MLFLOW_TRACKING_URI\"]   = params[\"mlflow_tracking_uri\"]\n    # os.environ[\"\
+          MLFLOW_TRACKING_TOKEN\"] = params[\"mlflow_tracking_token\"]\n    # mlflow.set_tracking_uri(params[\"\
+          mlflow_tracking_uri\"])\n    # mlflow.set_experiment(params[\"mlflow_experiment_name\"\
+          ])\n\n    # with mlflow.start_run(run_name=\"training\") as run:\n\n   \
+          \ #     # Log hyperparameters\n    #     mlflow.log_params({\n    #    \
+          \     \"num_epochs\":   params[\"num_epochs\"],\n    #         \"batch_size\"\
+          :   params[\"batch_size\"],\n    #         \"lr\":           params[\"lr\"\
+          ],\n    #         \"hidden_units\": str(params[\"hidden_units\"]),\n   \
+          \ #         \"optimizer\":    \"Adam\",\n    #         \"loss\":       \
+          \  \"mse\",\n    #     })\n\n        # \u2500\u2500 Callbacks \u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \n    early_stop = keras.callbacks.EarlyStopping(\n        monitor=\"val_loss\"\
+          , patience=10, restore_best_weights=True\n    )\n    lr_reduce = keras.callbacks.ReduceLROnPlateau(\n\
+          \        monitor=\"val_loss\", factor=0.5, patience=5, min_lr=1e-6\n   \
+          \ )\n\n        # MLflow autolog captures per-epoch metrics automatically\n\
+          \        # mlflow.tensorflow.autolog(log_models=False)\n\n        # \u2500\
+          \u2500 Train \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    history = model.fit(\n\
+          \        X_train, y_train,\n        epochs          = params[\"num_epochs\"\
+          ],\n        batch_size      = params[\"batch_size\"],\n        validation_split=\
+          \ 0.1,\n        callbacks       = [early_stop, lr_reduce],\n        verbose\
+          \         = 1\n    )\n\n    # \u2500\u2500 Evaluate on test set \u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\n    y_pred = model.predict(X_test).flatten()\n\n    mse  = mean_squared_error(y_test,\
+          \ y_pred)\n    rmse = np.sqrt(mse)\n    mae  = mean_absolute_error(y_test,\
+          \ y_pred)\n    r2   = r2_score(y_test, y_pred)\n\n    print(f\"[training]\
+          \ Test RMSE={rmse:.4f}  MAE={mae:.4f}  R\xB2={r2:.4f}\")\n\n        # Log\
+          \ final test metrics explicitly\n        # mlflow.log_metrics({\n      \
+          \  #     \"test_mse\":   mse,\n        #     \"test_rmse\":  rmse,\n   \
+          \     #     \"test_mae\":   mae,\n        #     \"test_r2\":    r2,\n  \
+          \      # })\n\n        # \u2500\u2500 Log model artifact to MLflow \u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\n        # mlflow.tensorflow.log_model(\n\
+          \        #     model,\n        #     artifact_path      = \"model\",\n \
+          \       #     registered_model_name = params[\"mlflow_model_name\"],\n \
+          \       # )\n\n    # print(f\"[training] MLflow Run ID: {run.info.run_id}\"\
+          )\n\n        # Save run_id for downstream steps\n    # with open(data_dir\
+          \ + \"mlflow_run_id.txt\", \"w\") as f:\n    #     f.write(run.info.run_id)\n\
+          \n    # \u2500\u2500 Save trained model for KServe \u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\n    keras.models.save_model(model,\
+          \ model_trained, save_format=\"tf\")\n    keras.models.save_model(model,\
+          \ export_dir,    save_format=\"tf\")\n    print(f\"[training] Trained model\
+          \ saved to {model_trained} and {export_dir}\")\n\n    return \"Step training\
+          \ is done\"\n\n"
+        image: marketplace.us1.greenlake-hpe.com/pcai-dev/hpe-kubeflow/notebooks/jupyter-tensorflow-full:aie-1.10.0-fdfeb8a0
+        resources:
+          cpuLimit: 4.0
+          cpuRequest: 2.0
+          memoryLimit: 8.589934592
+          memoryRequest: 4.294967296
+    exec-validation:
+      container:
+        args:
+        - --executor_input
+        - '{{$}}'
+        - --function_to_execute
+        - validation
+        command:
+        - sh
+        - -c
+        - "\nif ! [ -x \"$(command -v pip)\" ]; then\n    python3 -m ensurepip ||\
+          \ python3 -m ensurepip --user || apt-get install python3-pip\nfi\n\nPIP_DISABLE_PIP_VERSION_CHECK=1\
+          \ python3 -m pip install --quiet --no-warn-script-location 'tensorflow==2.15.1'\
+          \ 'numpy' 'mlflow' 'scikit-learn' && \"$0\" \"$@\"\n"
+        - sh
+        - -ec
+        - 'program_path=$(mktemp -d)
+
+
+          printf "%s" "$0" > "$program_path/ephemeral_component.py"
+
+          _KFP_RUNTIME=true python3 -m kfp.dsl.executor_main                         --component_module_path                         "$program_path/ephemeral_component.py"                         "$@"
+
+          '
+        - "\nimport kfp\nfrom kfp import dsl\nfrom kfp.dsl import *\nfrom typing import\
+          \ *\n\ndef validation(params: dict, prev_step: str) -> str:\n    import\
+          \ os \n    import numpy as np\n    import mlflow\n    from tensorflow import\
+          \ keras\n    from sklearn.metrics import mean_squared_error, mean_absolute_error,\
+          \ r2_score\n\n    data_dir      = params[\"user_shared_dir\"] + params[\"\
+          training_data_subdir\"]\n    model_trained = params[\"user_shared_dir\"\
+          ] + params[\"model_trained_subdir\"] + \"/1/\"\n\n    # \u2500\u2500 Load\
+          \ data \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    X_test = np.load(data_dir\
+          \ + \"X_test.npy\")\n    y_test = np.load(data_dir + \"y_test.npy\")\n\n\
+          \    # \u2500\u2500 Load trained model \u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\n    model  = keras.models.load_model(model_trained)\n\
+          \    y_pred = model.predict(X_test).flatten()\n\n    rmse = np.sqrt(mean_squared_error(y_test,\
+          \ y_pred))\n    mae  = mean_absolute_error(y_test, y_pred)\n    r2   = r2_score(y_test,\
+          \ y_pred)\n\n    print(f\"[validation] RMSE={rmse:.4f}  MAE={mae:.4f}  R\xB2\
+          ={r2:.4f}\")\n\n    # kfp_token_path = \"/var/run/secrets/kubeflow/pipelines/token\"\
+          \n    # try:\n    #     with open(kfp_token_path) as f:\n    #         os.environ[\"\
+          MLFLOW_TRACKING_TOKEN\"] = f.read().strip()\n    #     print(\"[mlflow-auth]\
+          \ KFP pipelines token loaded successfully.\")\n    # except FileNotFoundError:\n\
+          \    #     print(f\"[mlflow-auth] WARNING: Token not found at {kfp_token_path}\"\
+          )\n\n    # os.environ[\"MLFLOW_TRACKING_URI\"] = params[\"mlflow_tracking_uri\"\
+          ]\n    # os.environ[\"MLFLOW_TRACKING_TOKEN\"] = params[\"mlflow_tracking_token\"\
+          ]\n    # \u2500\u2500 Log to the same MLflow run \u2500\u2500\u2500\u2500\
+          \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n    # mlflow.set_tracking_uri(params[\"\
+          mlflow_tracking_uri\"])\n    # mlflow.set_experiment(params[\"mlflow_experiment_name\"\
+          ])\n\n    # run_id_file = data_dir + \"mlflow_run_id.txt\"\n    # run_id\
+          \      = open(run_id_file).read().strip()\n\n    # with mlflow.start_run(run_id=run_id):\n\
+          \    #     mlflow.log_metrics({\n    #         \"validation_rmse\": rmse,\n\
+          \    #         \"validation_mae\":  mae,\n    #         \"validation_r2\"\
+          :   r2,\n    #     })\n    #     # Tag the model as validated\n    #   \
+          \  mlflow.set_tag(\"validation_status\", \"passed\" if r2 > 0.5 else \"\
+          failed\")\n\n    return \"Step validation is done\"\n\n"
+        image: marketplace.us1.greenlake-hpe.com/pcai-dev/hpe-kubeflow/notebooks/jupyter-tensorflow-full:aie-1.10.0-fdfeb8a0
+        resources:
+          cpuLimit: 4.0
+          cpuRequest: 2.0
+          memoryLimit: 4.294967296
+          memoryRequest: 2.147483648
+pipelineInfo:
+  name: cal-house-pipe
+root:
+  dag:
+    tasks:
+      kserve-serving:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-kserve-serving
+        dependentTasks:
+        - validation
+        inputs:
+          parameters:
+            namespace_cur:
+              runtimeValue:
+                constant: project-mlops-pipeline
+            params:
+              runtimeValue:
+                constant:
+                  batch_size: 64.0
+                  export_model_dir: /mnt/export
+                  hidden_units:
+                  - 128.0
+                  - 64.0
+                  - 32.0
+                  http_proxy: ''
+                  kserve_model_name: california-housing-serve
+                  lr: 0.01
+                  mlflow_experiment_name: california-housing-regression
+                  mlflow_model_name: california-housing-model
+                  mlflow_tracking_uri: http://mlflow.mlflow.svc.cluster.local:5000
+                  model_subdir: model
+                  model_trained_subdir: model_trained
+                  no_proxy: ''
+                  num_epochs: 50.0
+                  pg_database: postgres
+                  pg_host: postgresql.postgresql.svc.cluster.local
+                  pg_password: postgres
+                  pg_port: 5432.0
+                  pg_table: mlops_california_housing
+                  pg_user: postgres
+                  training_data_subdir: training/
+                  user_shared_dir: /mnt/user/
+            prev_step:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: validation
+        taskInfo:
+          name: kserve-serving
+      model-build:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-model-build
+        dependentTasks:
+        - pre-processing
+        inputs:
+          parameters:
+            params:
+              runtimeValue:
+                constant:
+                  batch_size: 64.0
+                  export_model_dir: /mnt/export
+                  hidden_units:
+                  - 128.0
+                  - 64.0
+                  - 32.0
+                  http_proxy: ''
+                  kserve_model_name: california-housing-serve
+                  lr: 0.01
+                  mlflow_experiment_name: california-housing-regression
+                  mlflow_model_name: california-housing-model
+                  mlflow_tracking_uri: http://mlflow.mlflow.svc.cluster.local:5000
+                  model_subdir: model
+                  model_trained_subdir: model_trained
+                  no_proxy: ''
+                  num_epochs: 50.0
+                  pg_database: postgres
+                  pg_host: postgresql.postgresql.svc.cluster.local
+                  pg_password: postgres
+                  pg_port: 5432.0
+                  pg_table: mlops_california_housing
+                  pg_user: postgres
+                  training_data_subdir: training/
+                  user_shared_dir: /mnt/user/
+            prev_step:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: pre-processing
+        taskInfo:
+          name: model-build
+      pre-processing:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-pre-processing
+        inputs:
+          parameters:
+            params:
+              runtimeValue:
+                constant:
+                  batch_size: 64.0
+                  export_model_dir: /mnt/export
+                  hidden_units:
+                  - 128.0
+                  - 64.0
+                  - 32.0
+                  http_proxy: ''
+                  kserve_model_name: california-housing-serve
+                  lr: 0.01
+                  mlflow_experiment_name: california-housing-regression
+                  mlflow_model_name: california-housing-model
+                  mlflow_tracking_uri: http://mlflow.mlflow.svc.cluster.local:5000
+                  model_subdir: model
+                  model_trained_subdir: model_trained
+                  no_proxy: ''
+                  num_epochs: 50.0
+                  pg_database: postgres
+                  pg_host: postgresql.postgresql.svc.cluster.local
+                  pg_password: postgres
+                  pg_port: 5432.0
+                  pg_table: mlops_california_housing
+                  pg_user: postgres
+                  training_data_subdir: training/
+                  user_shared_dir: /mnt/user/
+        taskInfo:
+          name: pre-processing
+      training:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-training
+        dependentTasks:
+        - model-build
+        inputs:
+          parameters:
+            params:
+              runtimeValue:
+                constant:
+                  batch_size: 64.0
+                  export_model_dir: /mnt/export
+                  hidden_units:
+                  - 128.0
+                  - 64.0
+                  - 32.0
+                  http_proxy: ''
+                  kserve_model_name: california-housing-serve
+                  lr: 0.01
+                  mlflow_experiment_name: california-housing-regression
+                  mlflow_model_name: california-housing-model
+                  mlflow_tracking_uri: http://mlflow.mlflow.svc.cluster.local:5000
+                  model_subdir: model
+                  model_trained_subdir: model_trained
+                  no_proxy: ''
+                  num_epochs: 50.0
+                  pg_database: postgres
+                  pg_host: postgresql.postgresql.svc.cluster.local
+                  pg_password: postgres
+                  pg_port: 5432.0
+                  pg_table: mlops_california_housing
+                  pg_user: postgres
+                  training_data_subdir: training/
+                  user_shared_dir: /mnt/user/
+            prev_step:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: model-build
+        taskInfo:
+          name: training
+      validation:
+        cachingOptions:
+          enableCache: true
+        componentRef:
+          name: comp-validation
+        dependentTasks:
+        - training
+        inputs:
+          parameters:
+            params:
+              runtimeValue:
+                constant:
+                  batch_size: 64.0
+                  export_model_dir: /mnt/export
+                  hidden_units:
+                  - 128.0
+                  - 64.0
+                  - 32.0
+                  http_proxy: ''
+                  kserve_model_name: california-housing-serve
+                  lr: 0.01
+                  mlflow_experiment_name: california-housing-regression
+                  mlflow_model_name: california-housing-model
+                  mlflow_tracking_uri: http://mlflow.mlflow.svc.cluster.local:5000
+                  model_subdir: model
+                  model_trained_subdir: model_trained
+                  no_proxy: ''
+                  num_epochs: 50.0
+                  pg_database: postgres
+                  pg_host: postgresql.postgresql.svc.cluster.local
+                  pg_password: postgres
+                  pg_port: 5432.0
+                  pg_table: mlops_california_housing
+                  pg_user: postgres
+                  training_data_subdir: training/
+                  user_shared_dir: /mnt/user/
+            prev_step:
+              taskOutputParameter:
+                outputParameterKey: Output
+                producerTask: training
+        taskInfo:
+          name: validation
+schemaVersion: 2.1.0
+sdkVersion: kfp-2.8.0
+---
+platforms:
+  kubernetes:
+    deploymentSpec:
+      executors:
+        exec-kserve-serving:
+          pvcMount:
+          - constant: model-exp-manual-pvc
+            mountPath: /mnt/export
+        exec-model-build:
+          pvcMount:
+          - constant: user-pvc
+            mountPath: /mnt/user/
+        exec-pre-processing:
+          pvcMount:
+          - constant: user-pvc
+            mountPath: /mnt/user/
+        exec-training:
+          pvcMount:
+          - constant: user-pvc
+            mountPath: /mnt/user/
+          - constant: model-exp-manual-pvc
+            mountPath: /mnt/export
+        exec-validation:
+          pvcMount:
+          - constant: user-pvc
+            mountPath: /mnt/user/
